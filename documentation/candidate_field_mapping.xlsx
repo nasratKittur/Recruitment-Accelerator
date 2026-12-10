@@ -1,0 +1,54 @@
+| Project 2 | Project 1 |
+|---|---|
+| Candidate_ID | candidates.id – identity resolution required |
+| Candidate_Name | candidates.name |
+| Extracted_Skills | candidates.skills_explicit_json |
+| Extracted_Keywords | candidates.keywords_json |
+| Years_of_Experience | candidates.total_experience_years |
+| Extracted_Qualifications | candidates.education_json |
+| CV_Text | No direct equivalent confirmed |
+| Extracted_Domain | No direct column identified |
+| Client_Industry | No direct column identified |
+| Experience_Level | No direct column identified |
+| Profile_Completeness_Score | No direct column identified |
+
+-----------------------------------------------------
+We need to decide whether to:
+1. Derive them from existing information.
+2. Store them in an existing suitable field.
+3. Add new database columns.
+4. Create a separate metadata table.
+----------------------------------------------------
+Consider employment history and derived skills
+This is particularly important.
+
+Project 1 already has:
+    employment_history_json
+    skills_derived_json
+
+Project 2 should benefit from this information when constructing candidate profiles.
+
+For example:
+
+A candidate might have:
+    Explicit skills:
+    Python, SQL
+
+But employment history indicates:
+    Worked as:
+    Data Analyst
+    Business Intelligence Analyst
+
+Project 2 can use this information as additional evidence for matching.
+
+However, explicit skills and derived skills should remain distinguishable.
+
+Do not merge inferred skills into explicitly stated skills without preserving their source.
+
+--------------------------------------------------
+Mark each mapping as:
+- Direct mapping                Yes
+- Transformation required       
+- Missing destination           Yes
+- Identity unresolved           
+- Requires business decision    

@@ -1,0 +1,1 @@
+Copy the extracted contents of Talent-Pool-Rediscovery here. Configure it to read candidates/jobs and persist results through the shared database layer; CSV/JSON should be test fixtures or exports, not primary storage.

@@ -1,0 +1,37 @@
+{
+  "folders": [
+    {
+      "name": "Workspace Root",
+      "path": "."
+    },
+    {
+      "name": "Shared Integration Layer",
+      "path": "shared"
+    },
+    {
+      "name": "Project 1 \u2014 Bulk Processing",
+      "path": "Project_1_Bulk_Application_Processing"
+    },
+    {
+      "name": "Project 2 \u2014 Talent Rediscovery",
+      "path": "Project_2_Talent_Pool_Rediscovery"
+    },
+    {
+      "name": "Documentation",
+      "path": "documentation"
+    },
+    {
+      "name": "Tests",
+      "path": "tests"
+    }
+  ],
+  "settings": {
+    "files.exclude": {
+      "**/__pycache__": true,
+      "**/.pytest_cache": true,
+      "**/.venv": true
+    },
+    "python.analysis.autoImportCompletions": true,
+    "editor.formatOnSave": true
+  }
+}

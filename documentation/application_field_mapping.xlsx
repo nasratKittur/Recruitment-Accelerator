@@ -1,0 +1,118 @@
+matching results and database relationships	
+	
+Project 1 applications table	
+	
+Column	Purpose
+id	Application identifier
+candidate_id	Candidate reference
+job_id	Job reference
+batch_id	Processing batch
+matching_score	Matching score
+score_breakdown_json	Score components
+matched_skills_json	Matched skills
+missing_skills_json	Missing skills
+experience_evidence	Experience evidence
+matching_explanation	Matching explanation
+review_recommendation	Recommendation
+processing_outcome	Processing status
+recruiter_decision	Recruiter decision
+notes	Additional notes
+processed_at	Processing timestamp
+updated_at	Update timestamp
+	
+The existing table has foreign key relationships to:	
+	
+candidates.id	
+jobs.id	
+processing_batches.id	
+	
+This means candidate and job identifiers must reference existing records.	
+----------------------------------------------------------------------
+
+Now investigate how Project 2's AI matching results will be stored.
+
+Project 2's matching pipeline is:
+
+src/candidate_matching_pipeline.py
+
+It uses:
+
+matching.py
+ranking.py
+candidate_evidence.py
+embeddings.py
+
+The output is currently:
+
+results/candidate_matching_results.csv
+
+The pipeline produces information such as:
+
+Ranking score
+Keyword score
+Semantic similarity
+Matched keywords
+Missing JD requirements
+Candidate evidence
+Recommendation status
+Match explanation
+----------------------------------------------------------------------
+Preliminary matching-result mapping	
+	
+Project 2 output	Possible Project 1 destination
+Candidate ID	applications.candidate_id
+Job ID	applications.job_id
+Ranking score	applications.matching_score
+Keyword score	applications.score_breakdown_json
+Semantic similarity	applications.score_breakdown_json
+Matched skills	applications.matched_skills_json
+Missing skills	applications.missing_skills_json
+Experience evidence	applications.experience_evidence
+Match explanation	applications.matching_explanation
+Recommendation status	applications.review_recommendation
+	
+These are possible mappings, not yet approved write operations.	
+----------------------------------------------------------------------
+Important architectural decision	
+	
+You must determine whether the applications table represents only formal applications or also supports AI rediscovery recommendations.	
+	
+These are different business concepts.	
+	
+For example:	
+	
+Formal application	
+	
+A candidate applies for a particular job.	
+	
+Rediscovery recommendation	
+	
+The AI identifies a suitable candidate from the existing talent pool, even though the candidate has not applied.	
+	
+My recommendation is to keep these concepts separate.	
+	
+If applications is reserved for formal applications, create a separate table in a later implementation phase, such as:	
+	
+candidate_job_matches	
+	
+A possible structure:	
+	
+Column	Purpose
+id	Unique match record
+candidate_id	Candidate reference
+job_id	Job reference
+matching_score	Overall score
+score_breakdown_json	Score components
+matched_skills_json	Matched skills
+missing_skills_json	Missing skills
+matching_explanation	Explanation
+review_recommendation	AI recommendation
+matching_run_id	Matching run reference
+created_at	Creation timestamp
+	
+This is a proposed design, not an existing table.	
+	
+It would also allow you to retain previous matching runs rather than overwriting old scores.	
+	
+Do not overwrite recruiter_decision when AI matching runs again.	
+-----------------------------------------------------

@@ -1,0 +1,32 @@
+import sys
+from pathlib import Path
+
+# Project 1 root directory
+PROJECT_ROOT = Path(__file__).resolve().parent
+
+# Recruitment_Accelerator directory
+ACCELERATOR_DIR = PROJECT_ROOT / "Recruitment_Accelerator"
+
+# Add both paths so existing imports work
+sys.path.insert(0, str(ACCELERATOR_DIR))
+sys.path.insert(0, str(PROJECT_ROOT))
+
+from Recruitment_Accelerator.modules.database import DatabaseManager
+
+
+def main():
+    print("Creating DatabaseManager...")
+
+    db = DatabaseManager()
+
+    print("Enabling SQLite WAL mode...")
+    db.configure_database()
+
+    print("Initializing database tables and migrations...")
+    db.init_db()
+
+    print("Database initialization completed successfully!")
+
+
+if __name__ == "__main__":
+    main()

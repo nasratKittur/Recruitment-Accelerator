@@ -1,0 +1,53 @@
+Project 2 has a JD processing pipeline:
+src/jd_pipeline.py
+
+It processes job descriptions and produces:
+results/jd_output.json
+
+The matching pipeline consumes this processed JD.
+
+The supplied Project 1 database already has a jobs table, so we should connect the processed JD to the appropriate existing job record.
+-----------------------------------------------------
+# Job field mapping
+
+| Project 2 JD field | Project 1 database |
+|---|---|
+| job_title | jobs.title |
+| cleaned_job_text | jobs.description |
+| required_skills | jobs.required_skills_json |
+| required_experience | jobs.min_experience_years |
+| qualifications | jobs.education_requirements |
+| domain | No direct column identified |
+| number_of_openings | No direct column identified |
+| domain_confidence | No direct column identified |
+
+-------------------------------------------------------
+Important transformations
+Consider:
+{
+    "required_experience": "3-5 years"
+}
+
+Project 1 expects:
+min_experience_years = REAL
+
+You cannot blindly insert:
+"3-5 years"
+
+into a numeric column.
+
+You need a conversion rule.
+
+For example, if the requirement clearly states a minimum of three years:
+min_experience_years = 3.0
+
+But if the text is ambiguous, preserve the original wording and flag it for review rather than guessing.
+
+-------------------------------------------------------
+You also need to determine:
+- Does the JD refer to an existing Project 1 job?
+- Is it a new job?
+- Should the existing job be updated?
+- How will duplicate jobs be prevented?
+Never identify a job using only its title. Multiple openings can have identical titles.
+-------------------------------------------------------
