@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # Recruitment Accelerator
 
 ## Project Overview
@@ -115,3 +116,6 @@ Authorized developers must configure access to the appropriate database environm
 Development and integration of JD Processing and Candidate Matching are in progress.
 
 API deployment, integration testing, and production readiness remain subject to validation.
+=======
+# Recruitment-Accelerator
+>>>>>>> c16a6de1f40e6c4c137b7c3a429bee701b8ca123
