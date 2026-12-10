@@ -27,7 +27,6 @@ The system processes job descriptions, extracts relevant skills and requirements
 ### 3. Shared Database Integration
 - SQLite database connectivity
 - Candidate record retrieval
-- Job record retrieval where required
 - JSON field processing
 - Shared database configuration
 
