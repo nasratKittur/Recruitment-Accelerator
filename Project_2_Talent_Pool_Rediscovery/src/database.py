@@ -9,6 +9,10 @@ import json
 
 import pandas as pd
 
+import re
+import uuid
+from datetime import datetime, timezone
+
 # --------------------------------------------------
 # 1. Load environment configuration
 # --------------------------------------------------
@@ -162,9 +166,6 @@ def get_all_candidates():
     """
     Retrieve all candidate profiles from the shared
     Recruitment Accelerator SQLite database.
-
-    Returns:
-        list[dict]: Candidate records.
     """
 
     query = """
@@ -190,12 +191,28 @@ def get_all_candidates():
     """
 
     with get_db_connection() as connection:
-
         rows = connection.execute(query).fetchall()
 
     candidates = []
 
     for row in rows:
+
+        # Parse each JSON field once.
+        explicit_skills = parse_json_field(
+            row["skills_explicit_json"]
+        )
+
+        derived_skills = parse_json_field(
+            row["skills_derived_json"]
+        )
+
+        education = parse_json_field(
+            row["education_json"]
+        )
+
+        employment_history = parse_json_field(
+            row["employment_history_json"]
+        )
 
         candidate = {
 
@@ -207,33 +224,27 @@ def get_all_candidates():
 
             "Professional_Summary": row["professional_summary"],
 
-            "Skills_Explicit": parse_json_field(
-                row["skills_explicit_json"]
-            ),
+            "Skills_Explicit": explicit_skills,
 
-            "Skills_Derived": parse_json_field(
-                row["skills_derived_json"]
-            ),
+            "Skills_Derived": derived_skills,
 
             "Extracted_Skills": (
-                parse_json_field(row["skills_explicit_json"])
-                +
-                parse_json_field(row["skills_derived_json"])
+                explicit_skills + derived_skills
             ),
 
             "Extracted_Keywords": parse_json_field(
                 row["keywords_json"]
             ),
 
-            "Years_of_Experience": row["total_experience_years"],
+            "Years_of_Experience": row[
+                "total_experience_years"
+            ],
 
-            "Qualifications": parse_json_field(
-                row["education_json"]
-            ),
+            "Qualifications": education,
 
-            "Employment_History": parse_json_field(
-                row["employment_history_json"]
-            ),
+            "Education": education,
+
+            "Employment_History": employment_history,
 
             "Certifications": parse_json_field(
                 row["certifications_json"]
@@ -249,7 +260,7 @@ def get_all_candidates():
 
             "Languages": parse_json_field(
                 row["languages_json"]
-            )
+            ),
         }
 
         candidates.append(candidate)
@@ -436,3 +447,396 @@ def get_job_by_id(job_id):
             row["weights_json"]
         )
     }
+
+# --------------------------------------------------
+# 11. PHASE 6 - SAVE PROCESSED JOB
+# --------------------------------------------------
+
+def _current_timestamp():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _json_dumps(value):
+    return json.dumps(value, ensure_ascii=False, default=str)
+
+
+def _clean_value(value, default=None):
+    if value is None:
+        return default
+
+    try:
+        if pd.isna(value):
+            return default
+    except (TypeError, ValueError):
+        pass
+
+    return value
+
+
+def _extract_minimum_experience(value):
+    """
+    Extract minimum years from values such as:
+    3 years
+    3-5 years
+    3–5 years
+    """
+
+    if value is None:
+        return 0.0
+
+    match = re.search(r"\d+(?:\.\d+)?", str(value))
+
+    return float(match.group()) if match else 0.0
+
+
+def save_processed_job(job_data):
+    """
+    Save a processed Project 2 job into the shared jobs table.
+
+    Returns:
+        str: Job ID
+    """
+
+    now = _current_timestamp()
+
+    job_id = job_data.get("job_id")
+
+    if not job_id:
+        job_id = f"JOB-{uuid.uuid4().hex[:12].upper()}"
+
+    title = job_data.get("job_title") or "Untitled Job"
+
+    description = job_data.get("cleaned_job_text", "")
+
+    required_skills = job_data.get("required_skills", [])
+
+    required_experience = job_data.get(
+        "required_experience"
+    )
+
+    qualifications = job_data.get("qualifications")
+
+    other_conditions = {
+        "domain": job_data.get("domain"),
+        "domain_confidence": job_data.get("domain_confidence"),
+        "domain_evidence": job_data.get("domain_evidence", []),
+        "number_of_openings": job_data.get("number_of_openings"),
+        "source_fields": job_data.get("source_fields", {}),
+        "quality_check": job_data.get("quality_check", {})
+    }
+
+    with get_db_connection() as connection:
+
+        existing_job = connection.execute(
+            "SELECT id FROM jobs WHERE id = ?",
+            (job_id,)
+        ).fetchone()
+
+        if existing_job:
+
+            connection.execute(
+                """
+                UPDATE jobs
+                SET
+                    title = ?,
+                    description = ?,
+                    required_skills_json = ?,
+                    min_experience_years = ?,
+                    education_requirements = ?,
+                    other_conditions = ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    title,
+                    description,
+                    _json_dumps(required_skills),
+                    _extract_minimum_experience(required_experience),
+                    qualifications,
+                    _json_dumps(other_conditions),
+                    now,
+                    job_id
+                )
+            )
+
+        else:
+
+            connection.execute(
+                """
+                INSERT INTO jobs (
+                    id,
+                    title,
+                    description,
+                    required_skills_json,
+                    preferred_skills_json,
+                    min_experience_years,
+                    education_requirements,
+                    other_conditions,
+                    weights_json,
+                    created_at,
+                    updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    job_id,
+                    title,
+                    description,
+                    _json_dumps(required_skills),
+                    _json_dumps([]),
+                    _extract_minimum_experience(required_experience),
+                    qualifications,
+                    _json_dumps(other_conditions),
+                    _json_dumps({}),
+                    now,
+                    now
+                )
+            )
+
+    #print(f"Job saved successfully. Job ID: {job_id}")
+
+    return job_id
+
+
+# --------------------------------------------------
+# 12. PHASE 6 - SAVE TALENT POOL MATCHES
+# --------------------------------------------------
+
+def _as_text(value):
+    value = _clean_value(value, "")
+
+    if isinstance(value, (list, tuple, set)):
+        return ", ".join(str(item) for item in value)
+
+    if isinstance(value, dict):
+        return _json_dumps(value)
+
+    return str(value).strip()
+
+
+def _as_list(value):
+    value = _clean_value(value, [])
+
+    if isinstance(value, (list, tuple, set)):
+        return [str(item) for item in value if str(item).strip()]
+
+    if isinstance(value, str):
+        return [
+            item.strip()
+            for item in re.split(r"[,;\n|]+", value)
+            if item.strip()
+        ]
+
+    return []
+
+
+def save_talent_pool_matches(results, job_id):
+    """
+    Save all evaluated candidate matches.
+
+    Existing recruiter decisions and notes are preserved
+    when the same candidate/job match is updated.
+    """
+
+    if results is None or results.empty:
+        print("No candidate matches available to save.")
+        return 0
+
+    now = _current_timestamp()
+
+    saved_count = 0
+    updated_count = 0
+
+    with get_db_connection() as connection:
+
+        # Verify Phase 6 migration.
+        columns = {
+            row["name"]
+            for row in connection.execute(
+                "PRAGMA table_info(applications)"
+            ).fetchall()
+        }
+
+        if "record_type" not in columns:
+            raise RuntimeError(
+                "Phase 6 migration is incomplete. "
+                "Run python -m src.phase6_database_migration"
+            )
+
+        for _, row in results.iterrows():
+
+            candidate_id = _as_text(
+                row.get("Candidate_ID")
+            )
+
+            if not candidate_id:
+                print("Skipping result without Candidate_ID.")
+                continue
+
+            ranking_score = _clean_value(
+                row.get("Ranking_Score")
+            )
+
+            if ranking_score is None:
+                ranking_score = _clean_value(
+                    row.get("Final_Score"), 0
+                )
+
+            score_breakdown = {
+                "ranking_score": ranking_score,
+                "keyword_score": _clean_value(
+                    row.get("Keyword_Score")
+                ),
+                "semantic_similarity": _clean_value(
+                    row.get("Semantic_Similarity")
+                ),
+                "final_score": _clean_value(
+                    row.get("Final_Score")
+                ),
+                "domain_match": _clean_value(
+                    row.get("Domain_Match")
+                ),
+                "domain_match_status": _clean_value(
+                    row.get("Domain_Match_Status")
+                )
+            }
+
+            matched_skills = _as_list(
+                row.get("Matched_Keywords")
+            )
+
+            missing_skills = _as_list(
+                row.get("Missing_JD_Requirements")
+            )
+
+            experience_evidence = _as_text(
+                row.get("Evidence_Sentences")
+            )
+
+            explanation = _as_text(
+                row.get("Match_Explanation")
+            )
+
+            ranking_explanation = _as_text(
+                row.get("Ranking_Explanation")
+            )
+
+            if ranking_explanation:
+                explanation = (
+                    f"{explanation}\n\n"
+                    f"Ranking explanation: {ranking_explanation}"
+                ).strip()
+
+            recommendation = _as_text(
+                row.get("Recommendation_Status")
+            )
+
+            recommendation_reason = _as_text(
+                row.get("Recommendation_Reason")
+            )
+
+            if recommendation_reason:
+                recommendation = (
+                    f"{recommendation}: {recommendation_reason}"
+                    if recommendation
+                    else recommendation_reason
+                )
+
+            existing = connection.execute(
+                """
+                SELECT id
+                FROM applications
+                WHERE candidate_id = ?
+                  AND job_id = ?
+                  AND record_type = 'TALENT_POOL_MATCH'
+                """,
+                (candidate_id, job_id)
+            ).fetchone()
+
+            if existing:
+
+                connection.execute(
+                    """
+                    UPDATE applications
+                    SET
+                        matching_score = ?,
+                        score_breakdown_json = ?,
+                        matched_skills_json = ?,
+                        missing_skills_json = ?,
+                        experience_evidence = ?,
+                        matching_explanation = ?,
+                        review_recommendation = ?,
+                        processing_outcome = ?,
+                        updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        float(ranking_score or 0),
+                        _json_dumps(score_breakdown),
+                        _json_dumps(matched_skills),
+                        _json_dumps(missing_skills),
+                        experience_evidence,
+                        explanation,
+                        recommendation,
+                        "COMPLETED",
+                        now,
+                        existing["id"]
+                    )
+                )
+
+                updated_count += 1
+
+            else:
+
+                match_id = (
+                    f"MATCH-{uuid.uuid4().hex[:12].upper()}"
+                )
+
+                connection.execute(
+                    """
+                    INSERT INTO applications (
+                        id,
+                        candidate_id,
+                        job_id,
+                        matching_score,
+                        score_breakdown_json,
+                        matched_skills_json,
+                        missing_skills_json,
+                        experience_evidence,
+                        matching_explanation,
+                        review_recommendation,
+                        processing_outcome,
+                        recruiter_decision,
+                        processed_at,
+                        updated_at,
+                        record_type
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        match_id,
+                        candidate_id,
+                        job_id,
+                        float(ranking_score or 0),
+                        _json_dumps(score_breakdown),
+                        _json_dumps(matched_skills),
+                        _json_dumps(missing_skills),
+                        experience_evidence,
+                        explanation,
+                        recommendation,
+                        "COMPLETED",
+                        "PENDING_REVIEW",
+                        now,
+                        now,
+                        "TALENT_POOL_MATCH"
+                    )
+                )
+
+                saved_count += 1
+
+    print("\n========== DATABASE MATCH SUMMARY ==========")
+    print("New matches saved:", saved_count)
+    print("Existing matches updated:", updated_count)
+    print("Total processed:", saved_count + updated_count)
+
+    return saved_count + updated_count

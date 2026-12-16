@@ -10,6 +10,7 @@ from src.keyword_extraction import extract_keywords
 from src.embeddings import embed_text
 from src.quality_check import check_jd_quality
 
+from src.database import save_processed_job
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 OUTPUT_FILE = PROJECT_ROOT / "results" / "jd_output.json"
@@ -163,11 +164,37 @@ def main():
         "quality_check": quality,
     }
 
+    #OUTPUT_FILE.parent.mkdir(parents=True, exist_ok=True)
+    #OUTPUT_FILE.write_text(
+    #    json.dumps(result, indent=4, ensure_ascii=False),
+    #    encoding="utf-8",
+    #)
+
+    # --------------------------------------------------
+    # SAVE JOB TO SHARED DATABASE
+    # --------------------------------------------------
+
+    job_id = save_processed_job(result)
+
+    result["job_id"] = job_id
+
+    # --------------------------------------------------
+    # SAVE PROCESSED JD TO JSON
+    # --------------------------------------------------
+
     OUTPUT_FILE.parent.mkdir(parents=True, exist_ok=True)
+
     OUTPUT_FILE.write_text(
         json.dumps(result, indent=4, ensure_ascii=False),
         encoding="utf-8",
     )
+
+    print("\nJob description saved successfully.")
+
+    print("Job ID:", job_id)
+    print("JSON file:", OUTPUT_FILE)
+
+    # --------------------------------------------------
 
     print("\n========== JD PIPELINE RESULT ==========")
     print("Job title:", result["job_title"])

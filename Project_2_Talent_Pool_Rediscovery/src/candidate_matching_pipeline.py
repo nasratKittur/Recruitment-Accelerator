@@ -1,11 +1,19 @@
-
 import json
 import re
 import sqlite3
 from pathlib import Path
 
 import pandas as pd
-from sentence_transformers import SentenceTransformer, util
+
+from src.embedding_store import cosine_similarity
+
+from src.vector_database import (
+    get_candidate_embedding,
+    get_job_embedding,
+    get_vector_database_summary,
+)
+
+from src.vector_search import retrieve_top_candidates
 
 from src.matching import match_candidate
 from src.ranking import rank_candidates
@@ -19,6 +27,8 @@ from src.domain_classifier import classify_candidate
 from src.database import (
     DATABASE_PATH,
     load_candidates_from_database,
+    save_processed_job,
+    save_talent_pool_matches,
 )
 
 print("Shared database:", DATABASE_PATH)
@@ -58,6 +68,11 @@ ROLE_TITLE_ENDINGS = {
     "technician",
 }
 
+# --------------------------------------------------
+# VECTOR SEARCH CONFIGURATION
+# --------------------------------------------------
+
+TOP_K_CANDIDATES = 100
 
 # --------------------------------------------------
 # HELPER FUNCTIONS
@@ -189,6 +204,116 @@ def make_profile_text(values):
 
     return " ".join(cleaned_values)
 
+# --------------------------------------------------
+# HELPER FUNCTIONS
+# --------------------------------------------------
+def extract_candidate_job_title(employment_history):
+    """
+    Extract a reliable job title from candidate employment history.
+
+    Rejects:
+    - Date-related records
+    - Location-related records
+    - Job responsibility descriptions
+    - Sentence-like records
+
+    Assumes employment history is ordered newest first.
+    """
+
+    if isinstance(employment_history, str):
+
+        try:
+            employment_history = json.loads(
+                employment_history
+            )
+
+        except json.JSONDecodeError:
+            return ""
+
+    if not isinstance(employment_history, list):
+        return ""
+
+    action_words = {
+        "designed",
+        "developed",
+        "implemented",
+        "optimized",
+        "deployed",
+        "managed",
+        "created",
+        "maintained",
+        "worked",
+        "responsible",
+        "assisted",
+        "performed",
+        "built",
+        "configured",
+        "automated",
+        "supported",
+        "led",
+        "handled",
+        "conducted",
+    }
+
+    date_pattern = re.compile(
+        r"\b(19|20)\d{2}\b|present|current|"
+        r"jan|feb|mar|apr|may|jun|jul|aug|"
+        r"sep|oct|nov|dec",
+        re.IGNORECASE,
+    )
+
+    location_pattern = re.compile(
+        r"\b(hyderabad|bengaluru|bangalore|pune|"
+        r"mumbai|delhi|chennai|ahmedabad)\b",
+        re.IGNORECASE,
+    )
+
+    for record in employment_history:
+
+        if not isinstance(record, dict):
+            continue
+
+        title = clean_text(
+            record.get("job_title")
+        )
+
+        if not title:
+            continue
+
+        first_word = title.split()[0].casefold()
+
+        # Reject responsibility descriptions.
+        if first_word in action_words:
+            continue
+
+        # Reject dates.
+        if date_pattern.search(title):
+            continue
+
+        # Reject location information.
+        if location_pattern.search(title):
+            continue
+
+        # Reject sentence-like descriptions.
+        if title.endswith("."):
+            continue
+
+        # Reject unusually long descriptions.
+        if len(title.split()) > 10:
+            continue
+
+        # Remove company name or additional information.
+        for separator in [" – ", " - ", " | "]:
+
+            if separator in title:
+                title = title.split(separator)[0].strip()
+                break
+
+        if title:
+            return title
+
+    return ""
+
 
 # --------------------------------------------------
 # LOAD PROCESSED JOB DESCRIPTION
@@ -276,6 +401,24 @@ def main():
             required_skills,
         ) = load_processed_jd(JD_FILE)
 
+        # --------------------------------------------------
+        # ENSURE JOB EXISTS IN SHARED DATABASE
+        # --------------------------------------------------
+
+        job_id = save_processed_job(jd)
+
+        # Keep the generated ID in the processed JD JSON.
+        jd["job_id"] = job_id
+
+        JD_FILE.write_text(
+            json.dumps(jd, indent=4, ensure_ascii=False),
+            encoding="utf-8",
+        )
+
+        print("\nJob information:")
+        print("Job ID:", job_id)
+        print("Job title:", job_title)
+
         print("\nLoading candidates from shared SQLite database...")
         candidates = load_candidates_from_database()
 
@@ -288,6 +431,30 @@ def main():
         print("Shared database:", DATABASE_PATH)
         print("Candidate source: Shared SQLite Database")
         print("Candidate records loaded:", len(candidates))
+
+        # --------------------------------------------------
+        # CANDIDATE PROFILE ENRICHMENT
+        # --------------------------------------------------
+
+        print("\nExtracting candidate job titles...")
+
+        candidates["Candidate_Job_Title"] = candidates[
+            "Employment_History"
+        ].apply(extract_candidate_job_title)
+
+        print(
+            "Candidate job titles extracted:",
+            candidates["Candidate_Job_Title"].astype(bool).sum()
+        )
+
+        print(
+            "Candidates without identifiable job titles:",
+            (~candidates["Candidate_Job_Title"].astype(bool)).sum()
+        )
+
+        candidates["Title_Derived_Keyword"] = candidates[
+            "Candidate_Job_Title"
+        ].apply(clean_text)
 
     except (
         FileNotFoundError,
@@ -344,6 +511,7 @@ def main():
     title_col = find_column(
         candidates,
         [
+            "Candidate_Job_Title",
             "Final_Job_Title",
             "Extracted_Job_Title",
             "Job Title",
@@ -354,7 +522,10 @@ def main():
 
     keyword_matched_title_col = find_column(
         candidates,
-        ["CV_Keyword_Matched_Title"],
+        [
+            "Title_Derived_Keyword",
+            "CV_Keyword_Matched_Title",
+        ],
     )
 
     skills_col = find_column(
@@ -376,15 +547,20 @@ def main():
         ],
     )
 
-    domain_col = find_column(
+    # --------------
+
+    # Candidate domain classification
+    candidate_domain_col = find_column(
         candidates,
-        [
-            "Extracted_Domain",
-            "Domain",
-            "Client_Industry",
-            "Industry",
-        ],
+        ["Candidate_Domain", "Domain", "Professional_Domain"]
     )
+
+    if candidate_domain_col is None:
+        candidates["Candidate_Domain"] = None
+        candidate_domain_col = "Candidate_Domain"
+
+    # Use one consistent variable throughout the pipeline
+    domain_col = candidate_domain_col
 
     experience_col = find_column(
         candidates,
@@ -516,36 +692,189 @@ def main():
     print(f"  Languages: {languages_col}")
 
     # --------------------------------------------------
-    # LOAD SEMANTIC SIMILARITY MODEL
+    # LOAD OR GENERATE JOB EMBEDDING
     # --------------------------------------------------
 
-    print("\nLoading semantic similarity model...")
+    print("\nLoading job embedding...")
 
     try:
-        model = SentenceTransformer("all-MiniLM-L6-v2")
 
-        jd_embedding = model.encode(
-            jd_text,
-            convert_to_tensor=True,
+        jd_embedding = get_job_embedding(
+            job_id=job_id,
+            jd_text=jd_text
+        )
+
+        print(
+            "Job embedding dimension:",
+            jd_embedding.size
         )
 
     except Exception as error:
-        print(f"Could not load the semantic model: {error}")
+
+        print(f"Could not generate job embedding: {error}")
         return
+    
+    # --------------------------------------------------
+    # FIRST PASS: PREPARE ALL CANDIDATE EMBEDDINGS
+    # --------------------------------------------------
+
+    print("\nPreparing candidate embeddings for vector search...")
+
+    current_candidate_ids = set()
+
+    # First-pass counters: candidate embedding preparation
+    candidates_with_embeddings = 0
+    skipped_embedding_candidates = 0
+
+    for index, candidate in candidates.iterrows():
+
+        candidate_id = get_field(candidate, id_col)
+
+        if not candidate_id:
+            skipped_embedding_candidates += 1
+            continue
+
+        candidate_name = get_field(candidate, name_col)
+        candidate_title = get_field(candidate, title_col)
+        candidate_skills = get_field(candidate, skills_col)
+        candidate_keywords_text = get_field(candidate, keywords_col)
+
+        candidate_experience = get_field(candidate, experience_col)
+        candidate_qualifications = get_field(candidate, qualification_col)
+
+        candidate_original_profile = get_field(candidate, profile_text_col)
+        candidate_employment_history = get_field(
+            candidate, employment_history_col
+        )
+
+        candidate_education = get_field(candidate, education_col)
+        candidate_certifications = get_field(candidate, certifications_col)
+        candidate_licences = get_field(candidate, licences_col)
+        candidate_training = get_field(candidate, training_col)
+        candidate_languages = get_field(candidate, languages_col)
+
+        candidate_job_title = clean_text(
+            get_field(candidate, title_col)
+        )
+
+        # Infer candidate domain.
+        existing_candidate_domain = get_field(candidate, domain_col)
+
+        candidate_domain_result = classify_candidate(
+            candidate_job_title=candidate_job_title,
+            professional_summary=candidate_original_profile,
+            employment_history=candidate_employment_history,
+            skills=candidate_skills,
+            keywords=candidate_keywords_text,
+            qualifications=candidate_qualifications,
+        )
+
+        inferred_candidate_domain = candidate_domain_result.domain
+
+        # Prefer an existing database domain.
+        candidate_domain = (
+            existing_candidate_domain
+            if existing_candidate_domain
+            else inferred_candidate_domain
+        )
+
+        # Build the same profile text used by the matching process.
+        profile_text = make_profile_text(
+            [
+                candidate_title,
+                candidate_skills,
+                candidate_keywords_text,
+                candidate_domain,
+                candidate_experience,
+                candidate_qualifications,
+                candidate_original_profile,
+                candidate_employment_history,
+                candidate_education,
+                candidate_certifications,
+                candidate_licences,
+                candidate_training,
+                candidate_languages,
+            ]
+        )
+
+        if not profile_text:
+            skipped_embedding_candidates += 1
+            continue
+
+        # Generate a new vector or reuse the existing cached vector.
+        get_candidate_embedding(
+            candidate_id=candidate_id,
+            profile_text=profile_text,
+        )
+
+        current_candidate_ids.add(str(candidate_id))
+        candidates_with_embeddings += 1
+
+        if candidates_with_embeddings % 100 == 0:
+            print(
+                "Candidate embeddings prepared:",
+                candidates_with_embeddings,
+            )
+
+    print("\nCandidate embedding preparation completed.")
+    print("Candidates with embeddings:", candidates_with_embeddings)
+    print("Candidates skipped during embedding preparation:",
+        skipped_embedding_candidates,
+    )
+
+    # --------------------------------------------------
+    # REMOVE VECTORS FOR CANDIDATES NO LONGER IN SQLITE
+    # --------------------------------------------------
+
+    from src.vector_database import candidate_collection
+
+    stored_ids = set(
+        candidate_collection.get(include=[])["ids"]
+    )
+
+    stale_ids = stored_ids - current_candidate_ids
+
+    if stale_ids:
+        candidate_collection.delete(ids=list(stale_ids))
+        print("Stale candidate vectors removed:", len(stale_ids))
+
+    # --------------------------------------------------
+    # SECOND PASS: RETRIEVE TOP-K CANDIDATES
+    # --------------------------------------------------
+
+    print(f"\nRetrieving Top {TOP_K_CANDIDATES} candidates from ChromaDB...")
+
+    retrieved_candidates = retrieve_top_candidates(
+        jd_embedding=jd_embedding,
+        top_k=TOP_K_CANDIDATES,
+    )
+
+    top_candidate_ids = {
+        str(item["Candidate_ID"])
+        for item in retrieved_candidates
+    }
+
+    print("Candidates retrieved by vector search:", len(top_candidate_ids))
 
     results = []
-    candidates_with_profiles = 0
+
+    # Second-pass counters: detailed candidate matching
+    candidates_evaluated = 0
+    skipped_matching_candidates = 0
 
     total_candidates = len(candidates)
-    skipped_candidates = 0
 
     # --------------------------------------------------
     # MATCH EACH CANDIDATE
     # --------------------------------------------------
 
-    for _, candidate in candidates.iterrows():
+    for index, candidate in candidates.iterrows():
 
         candidate_id = get_field(candidate, id_col)
+
+        if str(candidate_id) not in top_candidate_ids:
+            continue
+
         candidate_name = get_field(candidate, name_col)
         candidate_title = get_field(candidate, title_col)
         candidate_keyword_matched_title = get_field(
@@ -606,6 +935,10 @@ def main():
             languages_col,
         )
 
+        candidate_job_title = clean_text(
+            get_field(candidate, title_col)
+        )
+
         # --------------------------------------------------
         # CANDIDATE DOMAIN CLASSIFICATION
         # --------------------------------------------------
@@ -618,6 +951,7 @@ def main():
 
         # Infer domain using available candidate information.
         candidate_domain_result = classify_candidate(
+            candidate_job_title=candidate_job_title,
             professional_summary=candidate_original_profile,
             employment_history=candidate_employment_history,
             skills=candidate_skills,
@@ -625,15 +959,14 @@ def main():
             qualifications=candidate_qualifications,
         )
 
+        # -------------------
         inferred_candidate_domain = candidate_domain_result.domain
+        candidate_domain_confidence = candidate_domain_result.confidence
+        candidate_domain_evidence = candidate_domain_result.matched_keywords
 
-        candidate_domain_confidence = (
-            candidate_domain_result.confidence
-        )
+        # Store inferred domain in candidate DataFrame
+        candidates.at[index, "Candidate_Domain"] = inferred_candidate_domain
 
-        candidate_domain_evidence = (
-            candidate_domain_result.matched_keywords
-        )
 
         # Prefer an existing domain field when populated.
         if existing_candidate_domain:
@@ -681,10 +1014,10 @@ def main():
 
         # Skip candidates with no usable profile information.
         if not profile_text:
-            skipped_candidates += 1
+            skipped_matching_candidates += 1
             continue
 
-        candidates_with_profiles += 1
+        candidates_evaluated += 1
 
         # Use extracted skills and keywords for keyword scoring.
         # Do not treat the entire profile as a list of verified skills.
@@ -725,24 +1058,22 @@ def main():
         )
 
         # --------------------------------------------------
-        # SEMANTIC SIMILARITY
+        # LOAD OR GENERATE CANDIDATE EMBEDDING
         # --------------------------------------------------
 
-        candidate_embedding = model.encode(
-            profile_text,
-            convert_to_tensor=True,
+        candidate_embedding = get_candidate_embedding(
+            candidate_id=candidate_id,
+            profile_text=profile_text
         )
 
-        semantic_similarity = float(
-            util.cos_sim(
-                jd_embedding,
-                candidate_embedding,
-            ).item()
+        semantic_similarity = cosine_similarity(
+            jd_embedding,
+            candidate_embedding
         )
 
         # Temporary Diagnostic
         # This prints information for the first five candidates with usable profiles.
-        if candidates_with_profiles <= 5:
+        if candidates_evaluated <= 5:
             print("\nCandidate diagnostic:")
             print("Candidate:", candidate_name)
             print("Skills:", candidate_skills)
@@ -825,7 +1156,6 @@ def main():
         result = {
             "Candidate_ID": candidate_id,
             "Candidate_Name": candidate_name,
-            "Candidate_Title": candidate_title,
             "Candidate_Domain": (
                 candidate_domain
                 if candidate_domain.casefold()
@@ -864,16 +1194,40 @@ def main():
         results.append(result)
 
     print("\n===== CANDIDATE PROCESSING SUMMARY =====")
-    print("Total candidates retrieved:", total_candidates)
-    print("Candidates evaluated:", candidates_with_profiles)
-    print("Candidates skipped:", skipped_candidates)
+
+    print("Total candidates in shared database:", total_candidates)
+
+    print(
+        "Candidates with embeddings:",
+        candidates_with_embeddings,
+    )
+
+    print(
+        "Candidates skipped during embedding preparation:",
+        skipped_embedding_candidates,
+    )
+
+    print(
+        "Candidates retrieved by vector search:",
+        len(top_candidate_ids),
+    )
+
+    print(
+        "Candidates evaluated in detailed matching:",
+        candidates_evaluated,
+    )
+
+    print(
+        "Candidates skipped during detailed matching:",
+        skipped_matching_candidates,
+    )
 
     # --------------------------------------------------
     # RANK CANDIDATES
     # --------------------------------------------------
 
     if not results:
-        if candidates_with_profiles:
+        if candidates_evaluated:
             print(
                 "\nNo suitable candidates met the matching criteria."
             )
@@ -891,7 +1245,7 @@ def main():
         .reset_index(drop=True)
     )
 
-    #
+
     print("\n===== TOP 10 CANDIDATES BEFORE THRESHOLD =====")
 
     print(
@@ -916,6 +1270,21 @@ def main():
         .sort_values("Ranking_Score", ascending=False, kind="stable")
         .reset_index(drop=True)
     )
+
+    # --------------------------------------------------
+    # SAVE ONLY QUALIFIED MATCHES TO SHARED DATABASE
+    # --------------------------------------------------
+
+    print("\nSaving qualified candidate matches to SQLite...")
+
+    database_summary = save_talent_pool_matches(
+        results=displayed_df,
+        job_id=job_id,
+    )
+
+    print("\nDatabase persistence completed.")
+    print("Qualified matches saved/updated:", database_summary)
+
     displayed_ranks = range(1, len(displayed_df) + 1)
     displayed_df["Rank"] = displayed_ranks
     if "Recommendation_Status" not in displayed_df.columns:
@@ -986,6 +1355,29 @@ def main():
             "and run the program again."
         )
         return
+
+    # --------------------------------------------------
+    # CHROMADB SUMMARY
+    # --------------------------------------------------
+
+    print("\n========== CHROMADB SUMMARY ==========")
+
+    vector_summary = get_vector_database_summary()
+
+    print(
+        "Candidate vectors:",
+        vector_summary["candidate_vectors"]
+    )
+
+    print(
+        "Job vectors:",
+        vector_summary["job_vectors"]
+    )
+
+    print(
+        "ChromaDB storage:",
+        vector_summary["storage_path"]
+    )
 
     # --------------------------------------------------
     # DISPLAY TOP 10 CANDIDATES
