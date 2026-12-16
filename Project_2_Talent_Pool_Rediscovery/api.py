@@ -7,11 +7,15 @@ import pandas as pd
 
 from fastapi import FastAPI, HTTPException, Header, UploadFile, File
 
+from dotenv import load_dotenv
 
 app = FastAPI(title="Talent Pool Rediscovery API")
 
 BASE_DIR = Path(__file__).resolve().parent
 RESULTS_DIR = BASE_DIR / "results"
+
+# Load local environment variables from .env
+load_dotenv(BASE_DIR / ".env")
 
 RESULTS_FILE = RESULTS_DIR / "candidate_matching_results.csv"
 UPLOADED_FILE = RESULTS_DIR / "uploaded_matching_results.csv"

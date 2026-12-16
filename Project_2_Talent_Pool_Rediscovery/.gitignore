@@ -4,7 +4,7 @@ venv/
 __pycache__/
 *.py[cod]
 
-# Secrets
+# Secrets or Environment variables
 .api_token
 .env
 .env.*
@@ -30,3 +30,6 @@ backups/
 /pages.json
 /sandbox_pages.json
 /sfdx-project.json
+
+# ChromaDB persistent vector storage
+chroma_db/
