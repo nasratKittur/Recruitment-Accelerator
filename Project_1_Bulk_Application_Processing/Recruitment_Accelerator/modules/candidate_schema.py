@@ -56,7 +56,8 @@ class CandidateProfile(BaseModel):
     )
     extraction_notes: Optional[str] = Field(default=None, description="Notes on extraction quality or warnings")
     source_filename: str = Field(default="unknown_file", description="Original filename of the resume")
-    source_evidence: Dict[str, str] = Field(default_factory=dict, description="Source snippet evidence for extracted data")
+    #source_evidence: Dict[str, str] = Field(default_factory=dict, description="Source snippet evidence for extracted data")
+    source_evidence: Dict[str, Any] = Field(default_factory=dict, description="Source evidence and metadata, including file information and extraction details")
 
     @field_validator("phone_status", mode="before")
     @classmethod
